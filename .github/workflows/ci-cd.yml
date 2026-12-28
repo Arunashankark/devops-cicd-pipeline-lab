@@ -1,0 +1,86 @@
+name: Governed CI-CD Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      rollback_run_id:
+        description: "Optional: GitHub Actions run ID of a prior good build to reference for rollback"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate release files
+        shell: bash
+        run: |
+          test -s app/index.html
+          test -s app/version.txt
+          echo "Release version: $(cat app/version.txt)"
+          echo "Commit SHA: ${GITHUB_SHA}"
+
+      - name: Package release artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp app/index.html app/version.txt dist/
+          echo "sha=${GITHUB_SHA}" > dist/release-metadata.txt
+          echo "run_id=${GITHUB_RUN_ID}" >> dist/release-metadata.txt
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ github.run_id }}
+          path: dist/
+          retention-days: 14
+
+  deploy-staging:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-${{ github.run_id }}
+          path: artifact-staging
+
+      - name: Simulate staging deployment & smoke check
+        shell: bash
+        run: |
+          cat artifact-staging/release-metadata.txt
+          echo "Staging smoke check passed."
+
+  deploy-prod:
+    needs: [build, deploy-staging]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: prod
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-${{ github.run_id }}
+          path: artifact-prod
+
+      - name: Simulate production deployment
+        shell: bash
+        env:
+          APP_ENV_LABEL: ${{ vars.APP_ENV_LABEL }}
+        run: |
+          cat artifact-prod/release-metadata.txt
+          echo "Deploying to ${APP_ENV_LABEL:-prod}"
